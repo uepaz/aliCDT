@@ -1,0 +1,37 @@
+{
+  "name": {
+    "zh_CN": "阿里云 CDT 监控",
+    "en": "Aliyun CDT Monitor"
+  },
+  "short": "ali-cdt",
+  "description": {
+    "zh_CN": "多阿里云账号与 ECS 自动发现、CDT 国内/海外流量监控、同账号共享池去重、历史趋势图表，以及与 Komari 节点的可选绑定与前台用量展示。",
+    "en": "Multi-account Aliyun ECS discovery, CDT domestic/overseas traffic monitoring with shared-pool deduplication, history charts, and optional Komari node binding."
+  },
+  "author": "uepaz",
+  "version": "0.4.1",
+  "url": "https://github.com/uepaz/aliCDT",
+  "icon": "icon.svg",
+  "komari": ">=0.0.1",
+  "entry": "script.js",
+  "permissions": {
+    "node": true,
+    "allowSystemRPC": true,
+    "allowRoutes": true,
+    "allowHooks": true,
+    "allowHTMLInject": true,
+    "timeout": 30
+  },
+  "pages": [
+    {
+      "file": "admin/index.html",
+      "title": {
+        "zh_CN": "阿里云 CDT",
+        "en": "Aliyun CDT"
+      },
+      "icon": "icon.svg",
+      "type": "iframe",
+      "visibility": "admin"
+    }
+  ]
+}
