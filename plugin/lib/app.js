@@ -1,5 +1,7 @@
 "use strict";
 
+const fs = require("node:fs");
+const path = require("node:path");
 const { PluginStore } = require("./store");
 const { AliyunClient, trafficClass, defaultTrafficLimitGb } = require("./aliyun");
 const {
@@ -14,6 +16,26 @@ const { registerTrafficReplaceHooks } = require("./hooks");
 const { cstNowParts } = require("./compat");
 
 const ROUTE_PREFIX = "/api/ali-cdt";
+
+function readPluginVersion() {
+  const candidates = [];
+  if (typeof __dirname === "string" && __dirname) {
+    candidates.push(path.join(__dirname, "..", "komari-plugin.json"));
+  }
+  candidates.push("komari-plugin.json");
+  for (let i = 0; i < candidates.length; i++) {
+    try {
+      const raw = fs.readFileSync(candidates[i], "utf8");
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.version === "string" && parsed.version.trim()) {
+        return parsed.version.trim();
+      }
+    } catch (_) {}
+  }
+  return "0.4.2";
+}
+
+const PLUGIN_VERSION = readPluginVersion();
 
 function isAdminRequest(req) {
   const ctx = req && req.context;
@@ -419,7 +441,10 @@ function createPluginApp(deps) {
     );
 
     // 6. Inject lightweight frontend script for card /CDT badge & detail-page inline CDT display
-    server.injectHTML("", '<script src="' + ROUTE_PREFIX + '/assets/inject.js" defer></script>');
+    server.injectHTML(
+      "",
+      '<script src="' + ROUTE_PREFIX + "/assets/inject.js?v=" + encodeURIComponent(PLUGIN_VERSION) + '" defer></script>'
+    );
 
     // 7. Scheduler (ticks every 1m):
     //    - Daily 00:01 CST (UTC+8): sync real Aliyun CDT baseline & reset daily Agent deltas

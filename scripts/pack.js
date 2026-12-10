@@ -66,6 +66,18 @@ function validateManifest(pluginDir) {
       }
     }
   }
+  if (manifest.version) {
+    const adminHtmlPath = path.join(pluginDir, "admin", "index.html");
+    if (fs.existsSync(adminHtmlPath)) {
+      const html = fs.readFileSync(adminHtmlPath, "utf8");
+      const synced = html
+        .replace(/(\.\/style\.css)(?:\?v=[^"']*)?/g, `$1?v=${manifest.version}`)
+        .replace(/(\.\/app\.js)(?:\?v=[^"']*)?/g, `$1?v=${manifest.version}`);
+      if (synced !== html) {
+        fs.writeFileSync(adminHtmlPath, synced, "utf8");
+      }
+    }
+  }
   return manifest;
 }
 
