@@ -1,3 +1,251 @@
+/*
+ * Custom dropdown popup for native <select> elements.
+ * The closed field stays the native (already styled) <select>, so values,
+ * form.reset(), programmatic .value assignment and FormData keep working.
+ * Only the browser's native option popup is replaced by a styled menu.
+ * Touch devices keep the native picker.
+ */
+(function () {
+  "use strict";
+
+  var CHECK_SVG =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
+
+  var openState = null; // { select, menu, items, active }
+  var lastPointerType = "mouse";
+
+  function isEnhanceable(el) {
+    return el && el.tagName === "SELECT" && !el.multiple && !(el.size > 1) && !el.hasAttribute("data-native");
+  }
+
+  function closeMenu(restoreFocus) {
+    if (!openState) return;
+    var st = openState;
+    openState = null;
+    st.select.classList.remove("cselect-open");
+    st.select.removeAttribute("aria-expanded");
+    st.menu.classList.remove("cselect-menu-in");
+    var menu = st.menu;
+    setTimeout(function () {
+      if (menu.parentNode) menu.parentNode.removeChild(menu);
+    }, 120);
+    if (restoreFocus) {
+      try {
+        st.select.focus({ preventScroll: true });
+      } catch (_) {
+        st.select.focus();
+      }
+    }
+  }
+
+  function setActive(idx, scroll, dir) {
+    if (!openState) return;
+    var items = openState.items;
+    var n = items.length;
+    if (n === 0) return;
+    var step = dir === -1 ? -1 : 1;
+    var i = ((idx % n) + n) % n;
+    for (var guard = 0; guard < n && items[i].disabled; guard++) {
+      i = (i + step + n) % n;
+    }
+    if (openState.active >= 0 && items[openState.active]) {
+      items[openState.active].el.classList.remove("is-active");
+    }
+    openState.active = i;
+    items[i].el.classList.add("is-active");
+    if (scroll) items[i].el.scrollIntoView({ block: "nearest" });
+  }
+
+  function choose(idx) {
+    if (!openState) return;
+    var item = openState.items[idx];
+    if (!item || item.disabled) return;
+    var select = openState.select;
+    var changed = select.selectedIndex !== item.index;
+    select.selectedIndex = item.index;
+    closeMenu(true);
+    if (changed) {
+      select.dispatchEvent(new Event("input", { bubbles: true }));
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+  }
+
+  function positionMenu(select, menu) {
+    var rect = select.getBoundingClientRect();
+    var vw = window.innerWidth;
+    var vh = window.innerHeight;
+    var width = Math.max(rect.width, 160);
+    menu.style.minWidth = width + "px";
+    menu.style.maxWidth = Math.max(width, Math.min(420, vw - 16)) + "px";
+    var left = Math.min(rect.left, vw - menu.offsetWidth - 8);
+    menu.style.left = Math.max(8, left) + "px";
+
+    var spaceBelow = vh - rect.bottom - 8;
+    var spaceAbove = rect.top - 8;
+    var desired = Math.min(menu.scrollHeight, 300);
+    if (spaceBelow < desired && spaceAbove > spaceBelow) {
+      var h = Math.min(desired, spaceAbove - 6);
+      menu.style.maxHeight = h + "px";
+      menu.style.top = rect.top - 6 - Math.min(menu.scrollHeight, h) + "px";
+      menu.classList.add("cselect-menu-up");
+    } else {
+      menu.style.maxHeight = Math.max(120, Math.min(300, spaceBelow - 6)) + "px";
+      menu.style.top = rect.bottom + 6 + "px";
+      menu.classList.remove("cselect-menu-up");
+    }
+  }
+
+  function openMenu(select) {
+    if (openState && openState.select === select) {
+      closeMenu(true);
+      return;
+    }
+    closeMenu(false);
+    if (select.disabled) return;
+
+    var menu = document.createElement("div");
+    menu.className = "cselect-menu";
+    menu.setAttribute("role", "listbox");
+    var items = [];
+    var opts = select.options;
+    for (var i = 0; i < opts.length; i++) {
+      var opt = opts[i];
+      if (opt.hidden) continue;
+      var el = document.createElement("div");
+      el.className = "cselect-option";
+      el.setAttribute("role", "option");
+      if (opt.disabled) el.classList.add("is-disabled");
+      if (i === select.selectedIndex) {
+        el.classList.add("is-selected");
+        el.setAttribute("aria-selected", "true");
+      }
+      var label = document.createElement("span");
+      label.className = "cselect-label";
+      label.textContent = opt.textContent;
+      el.appendChild(label);
+      var check = document.createElement("span");
+      check.className = "cselect-check";
+      check.innerHTML = CHECK_SVG;
+      el.appendChild(check);
+      (function (itemIdx) {
+        el.addEventListener("mousedown", function (ev) {
+          ev.preventDefault();
+        });
+        el.addEventListener("click", function () {
+          choose(itemIdx);
+        });
+        el.addEventListener("mousemove", function () {
+          if (openState && openState.active !== itemIdx) setActive(itemIdx, false);
+        });
+      })(items.length);
+      menu.appendChild(el);
+      items.push({ el: el, index: i, disabled: opt.disabled });
+    }
+    if (items.length === 0) {
+      var empty = document.createElement("div");
+      empty.className = "cselect-empty";
+      empty.textContent = "暂无可选项";
+      menu.appendChild(empty);
+    }
+
+    document.body.appendChild(menu);
+    openState = { select: select, menu: menu, items: items, active: -1 };
+    select.classList.add("cselect-open");
+    select.setAttribute("aria-expanded", "true");
+    positionMenu(select, menu);
+
+    var selIdx = 0;
+    for (var k = 0; k < items.length; k++) {
+      if (items[k].index === select.selectedIndex) {
+        selIdx = k;
+        break;
+      }
+    }
+    if (items.length > 0) setActive(selIdx, true);
+    requestAnimationFrame(function () {
+      menu.classList.add("cselect-menu-in");
+    });
+  }
+
+  document.addEventListener(
+    "pointerdown",
+    function (ev) {
+      lastPointerType = ev.pointerType || "mouse";
+    },
+    true
+  );
+
+  document.addEventListener(
+    "mousedown",
+    function (ev) {
+      var target = ev.target;
+      if (openState && openState.menu.contains(target)) return;
+      if (isEnhanceable(target) && lastPointerType !== "touch" && ev.button === 0) {
+        ev.preventDefault();
+        try {
+          target.focus({ preventScroll: true });
+        } catch (_) {
+          target.focus();
+        }
+        openMenu(target);
+        return;
+      }
+      if (openState) closeMenu(false);
+    },
+    true
+  );
+
+  document.addEventListener(
+    "keydown",
+    function (ev) {
+      var target = ev.target;
+      if (openState) {
+        var key = ev.key;
+        if (key === "ArrowDown" || key === "ArrowUp") {
+          ev.preventDefault();
+          var d = key === "ArrowDown" ? 1 : -1;
+          setActive(openState.active + d, true, d);
+        } else if (key === "Home" || key === "End") {
+          ev.preventDefault();
+          setActive(key === "Home" ? 0 : openState.items.length - 1, true, key === "Home" ? 1 : -1);
+        } else if (key === "Enter" || key === " ") {
+          ev.preventDefault();
+          choose(openState.active);
+        } else if (key === "Escape") {
+          ev.preventDefault();
+          ev.stopPropagation();
+          closeMenu(true);
+        } else if (key === "Tab") {
+          closeMenu(false);
+        }
+        return;
+      }
+      if (!isEnhanceable(target)) return;
+      if (ev.key === "Enter" || ev.key === " " || ev.key === "F4" || (ev.altKey && ev.key === "ArrowDown")) {
+        ev.preventDefault();
+        openMenu(target);
+      }
+    },
+    true
+  );
+
+  window.addEventListener(
+    "scroll",
+    function (ev) {
+      if (openState && !(ev.target && ev.target.nodeType === 1 && openState.menu.contains(ev.target))) {
+        closeMenu(false);
+      }
+    },
+    true
+  );
+  window.addEventListener("resize", function () {
+    closeMenu(false);
+  });
+  window.addEventListener("blur", function () {
+    closeMenu(false);
+  });
+})();
+
 (function () {
   "use strict";
 
@@ -273,9 +521,9 @@
           statusBadge(inst.status) +
           "</div>" +
           '<div class="badges">' +
-          '<span class="badge badge-blue">' +
-          esc(inst.poolLabel) +
-          "</span>" +
+          (inst.usesCdt
+            ? '<span class="badge badge-blue">' + esc(inst.poolLabel) + "</span>"
+            : '<span class="badge">固定带宽</span>') +
           (inst.sharedPool
             ? '<span class="badge badge-purple">账号共享 (' + esc(inst.sharedCount) + " 台)</span>"
             : "") +
@@ -283,20 +531,22 @@
             ? '<span class="badge badge-green">Komari: ' + esc(inst.komariClientName || inst.komariClientUuid) + "</span>"
             : '<span class="badge">未绑定 Komari 节点</span>') +
           (inst.isOverThreshold ? '<span class="badge badge-red">已达阈值</span>' : "") +
-          breakerBadges(inst) +
+          (inst.usesCdt ? breakerBadges(inst) : "") +
           "</div>" +
-          '<div class="progress-row"><span>CDT: ' +
-          inst.usedGb.toFixed(2) +
-          " GB" +
-          (inst.limitGb > 0 ? " / " + inst.limitGb.toFixed(0) + " GB" : "") +
-          "</span><span>" +
-          (inst.limitGb > 0 ? inst.percent.toFixed(1) + "%" : "-") +
-          "</span></div>" +
-          '<div class="progress-bar"><div class="progress-fill ' +
-          level +
-          '" style="width:' +
-          width +
-          '%"></div></div>' +
+          (inst.usesCdt
+            ? '<div class="progress-row"><span>CDT: ' +
+              inst.usedGb.toFixed(2) +
+              " GB" +
+              (inst.limitGb > 0 ? " / " + inst.limitGb.toFixed(0) + " GB" : "") +
+              "</span><span>" +
+              (inst.limitGb > 0 ? inst.percent.toFixed(1) + "%" : "-") +
+              "</span></div>" +
+              '<div class="progress-bar"><div class="progress-fill ' +
+              level +
+              '" style="width:' +
+              width +
+              '%"></div></div>'
+            : "") +
           '<div class="kv-list">' +
           "<span>公网 IPv4</span><strong>" +
           esc(inst.publicIp || "-") +
@@ -316,9 +566,9 @@
           '<button class="btn btn-sm" data-refresh-inst="' +
           esc(inst.id) +
           '">刷新</button>' +
-          '<button class="btn btn-sm" data-view-history="' +
-          esc(inst.poolKey) +
-          '">历史趋势</button>' +
+          (inst.usesCdt
+            ? '<button class="btn btn-sm" data-view-history="' + esc(inst.poolKey) + '">历史趋势</button>'
+            : "") +
           '<button class="btn btn-sm" data-edit-inst="' +
           esc(inst.id) +
           '">编辑 / 绑定</button>' +
@@ -718,7 +968,8 @@
     form.elements.name.value = inst ? inst.name : "";
     form.elements.maxTrafficGb.value = inst ? inst.limitGb : defaultLimitForRegion(initialRegion);
     form.elements.maxTrafficGb.dataset.userEdited = inst ? "1" : "0";
-    form.elements.alertPercent.value = inst && inst.alertPercent ? inst.alertPercent : "";
+    form.elements.alertPercent.value = inst && inst.alertPercentOverride ? inst.alertPercentOverride : "";
+    form.elements.cdtMode.value = inst && inst.cdtMode ? inst.cdtMode : "auto";
     form.elements.thresholdAction.value = inst && inst.thresholdAction ? inst.thresholdAction : "";
     form.elements.stopMode.value = inst && inst.stopMode ? inst.stopMode : "";
     form.elements.remark.value = inst ? inst.remark || "" : "";
@@ -817,6 +1068,7 @@
           esc(item.regionId) +
           '<div class="muted">' +
           (item.trafficClass === "china" ? "中国内地" : "香港及海外") +
+          (item.internetChargeType === "PayByBandwidth" ? " · 固定带宽" : "") +
           "</div></td>" +
           "<td>" +
           statusBadge(item.status) +
@@ -869,6 +1121,7 @@
         status: item.status,
         publicIp: item.publicIp,
         publicIpv6: item.publicIpv6,
+        internetChargeType: item.internetChargeType || "",
         maxTrafficGb: Number.isFinite(parsedLimit) && parsedLimit >= 0 ? parsedLimit : defaultLimitForRegion(item.regionId),
         komariClientUuid: bindSelect ? bindSelect.value : "",
       });
@@ -1060,6 +1313,7 @@
             name: fd.get("name"),
             maxTrafficGb: Number.isFinite(maxTrafficGb) && maxTrafficGb >= 0 ? maxTrafficGb : 0,
             alertPercent: fd.get("alertPercent") === "" ? null : Number(fd.get("alertPercent")),
+            cdtMode: fd.get("cdtMode") || "auto",
             thresholdAction: fd.get("thresholdAction") || null,
             stopMode: fd.get("stopMode") || null,
             komariClientUuid: fd.get("komariClientUuid") || "",
@@ -1199,7 +1453,7 @@
               instanceId: found.instanceId,
               name: found.name,
               maxTrafficGb: found.limitGb,
-              alertPercent: found.alertPercent,
+              alertPercent: found.alertPercentOverride,
               komariClientUuid: bindUuid,
               remark: found.remark,
             }),

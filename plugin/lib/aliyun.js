@@ -184,6 +184,10 @@ function parseInstanceObject(inst, fallbackRegionId) {
     );
     publicIpv6 = extractInterfaceIpv6(nics);
   }
+  // EIP has its own billing method which overrides the instance's fixed public IP billing
+  const eip = inst.EipAddress && typeof inst.EipAddress === "object" ? inst.EipAddress : null;
+  const eipIp = firstAddress(eip);
+  const eipChargeType = eip && eipIp ? String(eip.InternetChargeType || "").trim() : "";
   return {
     instanceId: String(inst.InstanceId || ""),
     name: String(inst.InstanceName || inst.HostName || inst.InstanceId || ""),
@@ -192,7 +196,7 @@ function parseInstanceObject(inst, fallbackRegionId) {
     publicIp,
     publicIpv6,
     instanceType: String(inst.InstanceType || ""),
-    internetChargeType: String(inst.InternetChargeType || ""),
+    internetChargeType: eipChargeType || String(inst.InternetChargeType || ""),
   };
 }
 

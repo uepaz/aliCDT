@@ -1,7 +1,7 @@
 "use strict";
 
 const { trafficClass } = require("./aliyun");
-const { cdtBillingMonth, cstNowParts, computeCounterDelta, maskAccessKeyId, roundTo } = require("./compat");
+const { cdtBillingMonth, cstNowParts, computeCounterDelta, instanceUsesCdt, maskAccessKeyId, roundTo } = require("./compat");
 const { fetchKomariClients, matchInstanceToClients } = require("./matcher");
 
 const GB_BYTES = 1024 * 1024 * 1024;
@@ -108,6 +108,8 @@ function observeAgentStatusMap(store, statusMap, nowIso) {
     const inst = instances[i];
     if (!inst || inst.enabled === false || !inst.komariClientUuid) continue;
     if (!enabledAccounts.has(inst.accountId)) continue;
+    // Fixed-bandwidth instances are not metered by CDT: never fold their traffic into a pool
+    if (!instanceUsesCdt(inst)) continue;
     if (!boundClients.has(inst.komariClientUuid)) {
       boundClients.set(inst.komariClientUuid, poolKeyOf(inst.accountId, inst.regionId));
     }
@@ -212,6 +214,7 @@ function buildOverview(store, komariClients, pluginConfig) {
   const poolInstanceIds = new Map();
   for (let i = 0; i < instances.length; i++) {
     const inst = instances[i];
+    if (!instanceUsesCdt(inst)) continue;
     const key = poolKeyOf(inst.accountId, inst.regionId);
     if (!poolInstanceIds.has(key)) poolInstanceIds.set(key, []);
     poolInstanceIds.get(key).push(inst.id);
@@ -273,7 +276,8 @@ function buildOverview(store, komariClients, pluginConfig) {
     const pKey = poolKeyOf(inst.accountId, inst.regionId);
     const poolState = store.getPoolState(pKey) || {};
     const peerIds = poolInstanceIds.get(pKey) || [inst.id];
-    const usedBytes = getPoolTotalBytes(poolState);
+    const usesCdt = instanceUsesCdt(inst);
+    const usedBytes = usesCdt ? getPoolTotalBytes(poolState) : 0;
     const usedGb = roundTo(usedBytes / GB_BYTES, 2);
     const limitGb = roundTo(inst.maxTrafficGb || 0, 2);
     const percent = limitGb > 0 ? roundTo((usedGb / limitGb) * 100, 1) : 0;
@@ -299,13 +303,18 @@ function buildOverview(store, komariClients, pluginConfig) {
       poolKey: pKey,
       trafficClass: cls,
       poolLabel: POOL_LABELS[cls] || cls,
-      sharedPool: peerIds.length > 1,
+      sharedPool: usesCdt && peerIds.length > 1,
       sharedCount: peerIds.length,
+      usesCdt,
+      cdtMode: inst.cdtMode || "auto",
+      internetChargeType: inst.internetChargeType || "",
       usedGb,
       limitGb,
       percent,
       alertPercent,
-      isOverThreshold: limitGb > 0 && percent >= alertPercent,
+      alertPercentOverride:
+        inst.alertPercent !== null && inst.alertPercent !== undefined ? clampPercent(inst.alertPercent) : null,
+      isOverThreshold: usesCdt && limitGb > 0 && percent >= alertPercent,
       thresholdAction: inst.thresholdAction || null,
       stopMode: inst.stopMode || null,
       effectiveAction: resolveThresholdAction(inst, cfgAction),
@@ -404,6 +413,7 @@ function buildPublicBindings(store, pluginConfig, clientNameMap) {
   const instances = store.listInstances();
   const poolCounts = new Map();
   for (let i = 0; i < instances.length; i++) {
+    if (!instanceUsesCdt(instances[i])) continue;
     const key = poolKeyOf(instances[i].accountId, instances[i].regionId);
     poolCounts.set(key, (poolCounts.get(key) || 0) + 1);
   }
@@ -418,6 +428,8 @@ function buildPublicBindings(store, pluginConfig, clientNameMap) {
   for (let i = 0; i < instances.length; i++) {
     const inst = instances[i];
     if (inst.enabled === false || !inst.komariClientUuid) continue;
+    // Fixed-bandwidth nodes keep Komari's native traffic display
+    if (!instanceUsesCdt(inst)) continue;
     const cls = trafficClass(inst.regionId);
     const pKey = poolKeyOf(inst.accountId, inst.regionId);
     const poolState = store.getPoolState(pKey) || {};
@@ -692,7 +704,9 @@ class MonitorService {
               updatedAt: traffic.queriedAt,
               error: "",
             });
-            const hasInstancesInPool = accInstances.some((i) => trafficClass(i.regionId) === cls);
+            const hasInstancesInPool = accInstances.some(
+              (i) => instanceUsesCdt(i) && trafficClass(i.regionId) === cls
+            );
             if (hasInstancesInPool || usedBytes > 0) {
               const appended = this.store.appendPoolHistory(
                 pKey,
@@ -706,7 +720,7 @@ class MonitorService {
           // Re-anchor every bound Komari node under this account to its current Agent counter
           for (let i = 0; i < accInstances.length; i++) {
             const inst = accInstances[i];
-            if (!inst.komariClientUuid) continue;
+            if (!inst.komariClientUuid || !instanceUsesCdt(inst)) continue;
             const pKey = poolKeyOf(acc.id, inst.regionId);
             const live = latestStatusMap.get(inst.komariClientUuid);
             if (live) {
@@ -764,6 +778,7 @@ class MonitorService {
                 continue;
               }
               inst.status = remote.status || "Unknown";
+              if (remote.internetChargeType) inst.internetChargeType = remote.internetChargeType;
               if (remote.publicIp) inst.publicIp = remote.publicIp;
               let ipv6 = remote.publicIpv6;
               if (!ipv6) {
@@ -799,6 +814,8 @@ class MonitorService {
       }
 
       this.store.data.lastPollAt = new Date().toISOString();
+      // Drop Agent trackers of instances that turned out to be fixed bandwidth
+      this.store.pruneClientTrackers();
       this.store.data.lastPollError = errors.length > 0 ? errors[0] : "";
       if (errors.length === 0) {
         if (dailyDate) {
@@ -850,6 +867,8 @@ class MonitorService {
     for (let i = 0; i < accInstances.length; i++) {
       const inst = accInstances[i];
       if (!inst.maxTrafficGb || inst.maxTrafficGb <= 0) continue;
+      // Fixed-bandwidth instances never take part in CDT alerts / circuit breaking
+      if (!instanceUsesCdt(inst)) continue;
       const pKey = poolKeyOf(acc.id, inst.regionId);
       if (!byPool.has(pKey)) byPool.set(pKey, []);
       byPool.get(pKey).push(inst);

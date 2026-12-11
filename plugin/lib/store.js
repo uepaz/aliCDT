@@ -5,6 +5,7 @@ const path = require("node:path");
 const crypto = require("node:crypto");
 const { SecretBox } = require("./crypto");
 const { defaultTrafficLimitGb } = require("./aliyun");
+const { instanceUsesCdt } = require("./compat");
 
 const STORE_FILE = "store.json";
 const HISTORY_FILE = "history.json";
@@ -23,6 +24,7 @@ const DEFAULT_SETTINGS = {
 
 const THRESHOLD_ACTIONS = ["notify", "stop_notify"];
 const STOP_MODES = ["KeepCharging", "StopCharging"];
+const CDT_MODES = ["auto", "cdt", "none"];
 
 function pickEnum(val, allowed, fallback) {
   return allowed.indexOf(val) !== -1 ? val : fallback;
@@ -334,12 +336,18 @@ class PluginStore {
     const hasStopMode = Object.prototype.hasOwnProperty.call(input, "stopMode");
     const thresholdAction = normalizeOverride(input.thresholdAction, THRESHOLD_ACTIONS);
     const stopMode = normalizeOverride(input.stopMode, STOP_MODES);
+    const hasCdtMode = Object.prototype.hasOwnProperty.call(input, "cdtMode");
+    const cdtMode = CDT_MODES.indexOf(input.cdtMode) !== -1 ? input.cdtMode : "auto";
+    const chargeType =
+      typeof input.internetChargeType === "string" ? input.internetChargeType.trim() : "";
 
     if (id) {
       const existing = this.getInstance(id);
       if (!existing) throw new Error("实例不存在");
       if (hasThresholdAction) existing.thresholdAction = thresholdAction;
       if (hasStopMode) existing.stopMode = stopMode;
+      if (hasCdtMode) existing.cdtMode = cdtMode;
+      if (chargeType) existing.internetChargeType = chargeType;
       existing.accountId = accountId;
       existing.regionId = regionId;
       existing.instanceId = instanceId;
@@ -373,6 +381,8 @@ class PluginStore {
       alertPercent: Number.isFinite(alertPercentRaw) ? alertPercentRaw : null,
       thresholdAction,
       stopMode,
+      cdtMode,
+      internetChargeType: chargeType,
       komariClientUuid,
       remark,
       enabled,
@@ -419,7 +429,7 @@ class PluginStore {
     const activeUuids = new Set();
     for (let i = 0; i < this.data.instances.length; i++) {
       const inst = this.data.instances[i];
-      if (inst && inst.enabled !== false && inst.komariClientUuid) {
+      if (inst && inst.enabled !== false && inst.komariClientUuid && instanceUsesCdt(inst)) {
         activeUuids.add(inst.komariClientUuid);
       }
     }

@@ -33,7 +33,7 @@ function readPluginVersion() {
       }
     } catch (_) {}
   }
-  return "0.5.0";
+  return "0.5.1";
 }
 
 const PLUGIN_VERSION = readPluginVersion();
@@ -386,6 +386,7 @@ function createPluginApp(deps) {
           publicIp: item.publicIp || "",
           publicIpv6: item.publicIpv6 || "",
           status: item.status || "Unknown",
+          internetChargeType: item.internetChargeType || "",
           remark: item.remark || "",
           enabled: true,
         });

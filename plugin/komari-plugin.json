@@ -9,7 +9,7 @@
     "en": "Multi-account Aliyun ECS discovery, CDT domestic/overseas traffic monitoring with shared-pool deduplication, history charts, and optional Komari node binding."
   },
   "author": "uepaz",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "url": "https://github.com/uepaz/aliCDT",
   "icon": "icon.svg",
   "komari": ">=0.0.1",

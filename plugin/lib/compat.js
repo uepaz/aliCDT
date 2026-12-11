@@ -176,6 +176,19 @@ function maskAccessKeyId(ak) {
   return s.slice(0, 4) + "****" + s.slice(-4);
 }
 
+/**
+ * Whether an instance's public traffic is metered by CDT.
+ *   cdtMode "cdt"  -> always CDT
+ *   cdtMode "none" -> never (fixed bandwidth)
+ *   cdtMode "auto" -> by Aliyun InternetChargeType: PayByBandwidth = fixed bandwidth, else CDT
+ */
+function instanceUsesCdt(inst) {
+  if (!inst) return false;
+  if (inst.cdtMode === "cdt") return true;
+  if (inst.cdtMode === "none") return false;
+  return String(inst.internetChargeType || "") !== "PayByBandwidth";
+}
+
 module.exports = {
   concatBytes,
   cstNowParts,
@@ -186,4 +199,5 @@ module.exports = {
   roundTo,
   sleep,
   maskAccessKeyId,
+  instanceUsesCdt,
 };
