@@ -22,9 +22,9 @@
   - 熔断停机独立于通知开关：关闭告警通知时，「停机并通知」的实例仍会停机，只是不发送通知。
 - **费用与账单观察（BSS，可选）**：支持中国站（CNY，`business.aliyuncs.com`）与国际站（USD，`business.ap-southeast-1.aliyuncs.com`）BSS 端点，开启后每小时查询并缓存账户可用余额与当月已产生费用（添加账号、点击「立即刷新」时也会同步更新）。
 
-## 阿里云 RAM 最小权限策略
+## 阿里云 RAM 权限策略
 
-建议为本插件创建专用 RAM 子账号，仅授予以下权限：
+建议为本插件创建专用 RAM 子账号。以下为启用全部功能（含流量熔断停机、费用与账单观察）的完整策略：
 
 ```json
 {
@@ -32,12 +32,24 @@
   "Statement": [
     {
       "Effect": "Allow",
+      "Action": "cdt:ListCdtInternetTraffic",
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
       "Action": [
-        "cdt:ListCdtInternetTraffic",
         "ecs:DescribeRegions",
         "ecs:DescribeInstances",
         "ecs:DescribeNetworkInterfaces",
         "ecs:StopInstance"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Effect": "Allow",
+      "Action": [
+        "bss:DescribeAccount",
+        "bss:DescribeBill"
       ],
       "Resource": "*"
     }
@@ -45,11 +57,17 @@
 }
 ```
 
-> `ecs:DescribeNetworkInterfaces` 为可选权限，用于当 `DescribeInstances` 未直接返回 IPv6 时补查网卡 IPv6；缺少该权限不会影响流量监控与 IPv4 采集。
->
-> `ecs:StopInstance` 仅在启用「停机并通知」时需要。
->
-> 开启「费用与账单观察」时，还需为该 RAM 用户额外授予系统策略 **`AliyunBSSReadOnlyAccess`**（只读访问费用中心）。费用中心 API 的 RAM 授权动作名与 API 名不同（并非 `bss:QueryAccountBalance` / `bss:QueryBillOverview`），直接使用系统策略最稳妥。未授权时账号列表会显示「无费用中心权限」。
+| 权限 | 用途 | 是否必需 |
+| --- | --- | --- |
+| `cdt:ListCdtInternetTraffic` | 查询账号 CDT 流量用量 | 必需 |
+| `ecs:DescribeRegions` | 「扫描 ECS」时获取全部地域列表 | 必需 |
+| `ecs:DescribeInstances` | 扫描实例、刷新实例状态与公网 IP | 必需 |
+| `ecs:DescribeNetworkInterfaces` | `DescribeInstances` 未返回 IPv6 时补查网卡 IPv6 | 可选 |
+| `ecs:StopInstance` | 流量熔断自动停机 | 仅「停机并通知」需要 |
+| `bss:DescribeAccount` | 查询账户可用余额（`QueryAccountBalance`） | 仅「费用与账单观察」需要 |
+| `bss:DescribeBill` | 查询当月账单总览（`QueryBillOverview`） | 仅「费用与账单观察」需要 |
+
+> 费用中心 API 的 RAM 授权动作名与 API 名不同（并非 `bss:QueryAccountBalance` / `bss:QueryBillOverview`）。若使用上述自定义策略后账号列表仍显示「无费用中心权限」，可删除第三段，改为给该 RAM 用户直接授予系统策略 **`AliyunBSSReadOnlyAccess`**（只读访问费用中心）。
 
 ## 声明的 Komari 插件权限
 
