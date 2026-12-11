@@ -1090,7 +1090,7 @@ class MonitorService {
           next.currency = balRes.value.currency || prev.currency || "";
           next.balanceUpdatedAt = next.updatedAt;
         } else {
-          errs.push("余额: " + (balRes.reason && balRes.reason.message ? balRes.reason.message : String(balRes.reason)));
+          errs.push("余额: " + billingErrorText(balRes.reason));
         }
         if (billRes.status === "fulfilled") {
           next.monthCost = billRes.value.monthCost;
@@ -1098,9 +1098,12 @@ class MonitorService {
           if (!next.currency) next.currency = billRes.value.currency || prev.currency || "";
           next.costUpdatedAt = next.updatedAt;
         } else {
-          errs.push("账单: " + (billRes.reason && billRes.reason.message ? billRes.reason.message : String(billRes.reason)));
+          errs.push("账单: " + billingErrorText(billRes.reason));
         }
         next.error = errs.join("；");
+        next.authError =
+          errs.length > 0 &&
+          [balRes, billRes].every((r) => r.status === "fulfilled" || isAuthError(r.reason));
         if (next.error) {
           errors.push(acc.name + " " + next.error);
           if (next.error !== prev.error) {
@@ -1119,6 +1122,19 @@ class MonitorService {
       this._billing = false;
     }
   }
+}
+
+function isAuthError(err) {
+  const text = String((err && (err.code || "")) + " " + (err && err.message ? err.message : err));
+  return /NotAuthorized|Forbidden|NoPermission|InvalidAccessKeyId|SignatureDoesNotMatch/i.test(text);
+}
+
+function billingErrorText(err) {
+  const msg = err && err.message ? err.message : String(err);
+  if (/NotAuthorized|Forbidden|NoPermission/i.test(String((err && err.code) || "") + " " + msg)) {
+    return "无费用中心权限，请为 RAM 用户授予 AliyunBSSReadOnlyAccess（" + msg + "）";
+  }
+  return msg;
 }
 
 function resolveThresholdAction(inst, globalAction) {

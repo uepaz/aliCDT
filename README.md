@@ -37,9 +37,7 @@
         "ecs:DescribeRegions",
         "ecs:DescribeInstances",
         "ecs:DescribeNetworkInterfaces",
-        "ecs:StopInstance",
-        "bss:QueryAccountBalance",
-        "bss:QueryBillOverview"
+        "ecs:StopInstance"
       ],
       "Resource": "*"
     }
@@ -49,7 +47,9 @@
 
 > `ecs:DescribeNetworkInterfaces` 为可选权限，用于当 `DescribeInstances` 未直接返回 IPv6 时补查网卡 IPv6；缺少该权限不会影响流量监控与 IPv4 采集。
 >
-> `ecs:StopInstance` 仅在启用「停机并通知」时需要；`bss:QueryAccountBalance`、`bss:QueryBillOverview` 仅在开启「费用与账单观察」时需要。只做监控和通知可不授予这三项。
+> `ecs:StopInstance` 仅在启用「停机并通知」时需要。
+>
+> 开启「费用与账单观察」时，还需为该 RAM 用户额外授予系统策略 **`AliyunBSSReadOnlyAccess`**（只读访问费用中心）。费用中心 API 的 RAM 授权动作名与 API 名不同（并非 `bss:QueryAccountBalance` / `bss:QueryBillOverview`），直接使用系统策略最稳妥。未授权时账号列表会显示「无费用中心权限」。
 
 ## 声明的 Komari 插件权限
 

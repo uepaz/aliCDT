@@ -143,6 +143,17 @@
   function billingCell(acc) {
     var b = acc.billing;
     if (!b) return '<span class="muted">待查询</span>';
+    var noData =
+      (b.balance === null || b.balance === undefined) &&
+      (b.monthCost === null || b.monthCost === undefined);
+    if (b.error && noData) {
+      return (
+        '<span style="color:var(--danger);" title="' + esc(b.error) + '">' +
+        (b.authError ? "无费用中心权限" : "查询失败") +
+        "</span>" +
+        (b.authError ? '<div class="muted">需授予 AliyunBSSReadOnlyAccess</div>' : "")
+      );
+    }
     var html =
       "余额 " + esc(formatMoney(b.balance, b.currency)) +
       '<div class="muted">本月 ' + esc(formatMoney(b.monthCost, b.currency)) + "</div>";
