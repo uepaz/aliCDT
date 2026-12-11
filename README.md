@@ -24,7 +24,7 @@
 
 ## 阿里云 RAM 权限策略
 
-建议为本插件创建专用 RAM 子账号。以下为启用全部功能（含流量熔断停机、费用与账单观察）的完整策略：
+建议为本插件创建专用 RAM 子账号。以下为启用全部功能的自定义策略（含流量熔断停机）：
 
 ```json
 {
@@ -44,14 +44,6 @@
         "ecs:StopInstance"
       ],
       "Resource": "*"
-    },
-    {
-      "Effect": "Allow",
-      "Action": [
-        "bss:DescribeAccount",
-        "bss:DescribeBill"
-      ],
-      "Resource": "*"
     }
   ]
 }
@@ -64,10 +56,9 @@
 | `ecs:DescribeInstances` | 扫描实例、刷新实例状态与公网 IP | 必需 |
 | `ecs:DescribeNetworkInterfaces` | `DescribeInstances` 未返回 IPv6 时补查网卡 IPv6 | 可选 |
 | `ecs:StopInstance` | 流量熔断自动停机 | 仅「停机并通知」需要 |
-| `bss:DescribeAccount` | 查询账户可用余额（`QueryAccountBalance`） | 仅「费用与账单观察」需要 |
-| `bss:DescribeBill` | 查询当月账单总览（`QueryBillOverview`） | 仅「费用与账单观察」需要 |
+| 系统策略 `AliyunBSSReadOnlyAccess` | 查询账户可用余额与当月账单（`QueryAccountBalance` / `QueryBillOverview`） | 仅「费用与账单观察」需要 |
 
-> 费用中心 API 的 RAM 授权动作名与 API 名不同（并非 `bss:QueryAccountBalance` / `bss:QueryBillOverview`）。若使用上述自定义策略后账号列表仍显示「无费用中心权限」，可删除第三段，改为给该 RAM 用户直接授予系统策略 **`AliyunBSSReadOnlyAccess`**（只读访问费用中心）。
+> 开启「费用与账单观察」时，在 RAM 控制台为该用户额外授予系统策略 **`AliyunBSSReadOnlyAccess`**（只读访问费用中心）即可，无需在上述自定义策略中添加 `bss:*` 权限。未授权时账号列表会显示「无费用中心权限」。
 
 ## 声明的 Komari 插件权限
 
