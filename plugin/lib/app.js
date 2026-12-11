@@ -16,6 +16,7 @@ const { registerTrafficReplaceHooks } = require("./hooks");
 const { cstNowParts } = require("./compat");
 
 const ROUTE_PREFIX = "/api/ali-cdt";
+const BILLING_INTERVAL_MS = 60 * 60 * 1000;
 
 function readPluginVersion() {
   const candidates = [];
@@ -32,7 +33,7 @@ function readPluginVersion() {
       }
     } catch (_) {}
   }
-  return "0.4.2";
+  return "0.5.0";
 }
 
 const PLUGIN_VERSION = readPluginVersion();
@@ -133,6 +134,13 @@ function createPluginApp(deps) {
   let dailyRetryAfterMs = 0;
   let unloaded = false;
 
+  function triggerBillingRefresh(accountId) {
+    if (unloaded) return;
+    monitor.refreshBilling({ accountId: accountId || "" }).catch((err) => {
+      logger.warn("[ali-cdt] billing refresh failed:", err && err.message ? err.message : err);
+    });
+  }
+
   function routeAdmin(method, subPath, handler) {
     server.route(method, ROUTE_PREFIX + "/admin" + subPath, (req, res) => {
       if (!isAdminRequest(req)) {
@@ -189,9 +197,13 @@ function createPluginApp(deps) {
 
     routeAdmin("POST", "/settings", async (req, res) => {
       const body = parseJsonBody(req);
+      const before = store.getSettings();
       const saved = store.saveSettings(body);
       store.addLog("info", "已更新插件设置");
       store.save();
+      if (saved.enable_billing && !before.enable_billing) {
+        triggerBillingRefresh();
+      }
       sendJson(res, 200, { ok: true, config: saved });
     });
 
@@ -240,6 +252,9 @@ function createPluginApp(deps) {
           syncErrors = [msg];
           logger.warn("[ali-cdt] initial account sync failed:", msg);
         }
+      }
+      if (saved.enabled !== false && store.getSettings().enable_billing) {
+        triggerBillingRefresh(saved.id);
       }
 
       sendJson(res, 200, {
@@ -416,6 +431,13 @@ function createPluginApp(deps) {
         accountId: body.accountId || "",
         instanceId: body.instanceId || "",
       });
+      if (!body.instanceId && store.getSettings().enable_billing) {
+        try {
+          await monitor.refreshBilling({ accountId: body.accountId || "" });
+        } catch (billErr) {
+          logger.warn("[ali-cdt] billing refresh failed:", billErr && billErr.message ? billErr.message : billErr);
+        }
+      }
       sendJson(res, 200, { ok: true, data: result });
     });
 
@@ -462,6 +484,14 @@ function createPluginApp(deps) {
       }
 
       const hasEnabledAccount = store.listAccounts().some((a) => a.enabled !== false);
+
+      // Hourly BSS balance / month-cost cache refresh (optional)
+      if (hasEnabledAccount && store.getSettings().enable_billing) {
+        const lastBillingMs = Date.parse(store.data.lastBillingAt || "") || 0;
+        if (nowMs - lastBillingMs >= BILLING_INTERVAL_MS) {
+          triggerBillingRefresh();
+        }
+      }
       const shouldDailySync =
         hasEnabledAccount &&
         (cst.hour > 0 || cst.minute >= 1) &&

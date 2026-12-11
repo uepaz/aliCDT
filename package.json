@@ -1,6 +1,6 @@
 {
   "name": "komari-plugin-ali-cdt",
-  "version": "0.4.2",
+  "version": "0.5.0",
   "description": "Aliyun CDT traffic monitoring and ECS discovery plugin for Komari",
   "private": true,
   "license": "MIT",

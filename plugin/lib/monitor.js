@@ -6,6 +6,8 @@ const { fetchKomariClients, matchInstanceToClients } = require("./matcher");
 
 const GB_BYTES = 1024 * 1024 * 1024;
 const LIVE_HISTORY_INTERVAL_MS = 30 * 60 * 1000;
+const STOP_MAX_ATTEMPTS = 3;
+const STOP_RETRY_INTERVAL_MS = 10 * 60 * 1000;
 
 const POOL_LABELS = {
   china: "中国内地",
@@ -185,6 +187,8 @@ function observeAgentStatusMap(store, statusMap, nowIso) {
  * only once in summary totals and each instance is marked `sharedPool: true`.
  */
 function buildOverview(store, komariClients, pluginConfig) {
+  const cfgAction = pluginConfig && pluginConfig.threshold_action === "stop_notify" ? "stop_notify" : "notify";
+  const cfgStopMode = pluginConfig && pluginConfig.stop_mode === "StopCharging" ? "StopCharging" : "KeepCharging";
   const accounts = store.listAccounts();
   const instances = store.listInstances();
   const clientMap = new Map();
@@ -302,6 +306,21 @@ function buildOverview(store, komariClients, pluginConfig) {
       percent,
       alertPercent,
       isOverThreshold: limitGb > 0 && percent >= alertPercent,
+      thresholdAction: inst.thresholdAction || null,
+      stopMode: inst.stopMode || null,
+      effectiveAction: resolveThresholdAction(inst, cfgAction),
+      effectiveStopMode: resolveStopMode(inst, cfgStopMode),
+      breakerStop: (function () {
+        const rec = store.getStopRecord(inst.id + ":" + (poolState.billingMonth || cdtBillingMonth(new Date())));
+        if (!rec) return null;
+        return {
+          ok: Boolean(rec.ok),
+          skipped: rec.skipped || "",
+          error: rec.error || "",
+          stopMode: rec.stopMode || "",
+          at: rec.stoppedAt || rec.lastAttemptAt || null,
+        };
+      })(),
       billingMonth: poolState.billingMonth || cdtBillingMonth(new Date()),
       trafficUpdatedAt: poolState.updatedAt || null,
       trafficError: poolState.error || "",
@@ -331,6 +350,7 @@ function buildOverview(store, komariClients, pluginConfig) {
       instanceCount: accInstances.length,
       chinaUsedGb: cnPool ? roundTo(getPoolTotalBytes(cnPool) / GB_BYTES, 2) : 0,
       internationalUsedGb: intlPool ? roundTo(getPoolTotalBytes(intlPool) / GB_BYTES, 2) : 0,
+      billing: store.getBilling(acc.id),
       updatedAt: acc.updatedAt || null,
     };
   });
@@ -351,6 +371,8 @@ function buildOverview(store, komariClients, pluginConfig) {
       totalLimitGb: roundTo(totalLimitGb, 2),
       lastPollAt: store.data.lastPollAt,
       lastPollError: store.data.lastPollError || "",
+      lastBillingAt: store.data.lastBillingAt || null,
+      billingEnabled: Boolean(pluginConfig && pluginConfig.enable_billing),
     },
     accounts: accountsView,
     pools: poolsView,
@@ -474,6 +496,8 @@ class MonitorService {
     this._polling = false;
     this._sampling = false;
     this._liveDirty = false;
+    this._billing = false;
+    this._stoppingKeys = new Set();
   }
 
   isPolling() {
@@ -526,10 +550,6 @@ class MonitorService {
       if (res.changedPools.length > 0) {
         const cfg = (await this.getConfig()) || {};
         const retentionDays = Math.max(1, Number(cfg.history_retention_days || 35));
-        const enableAlert = cfg.enable_alert_notification !== false;
-        const defaultAlertPercent = clampPercent(
-          cfg.default_alert_percent !== undefined ? cfg.default_alert_percent : 90
-        );
 
         const touchedAccountIds = new Set();
         for (let i = 0; i < res.changedPools.length; i++) {
@@ -552,7 +572,7 @@ class MonitorService {
           if (appended) historyDirty = true;
         }
 
-        if (enableAlert && touchedAccountIds.size > 0) {
+        if (touchedAccountIds.size > 0) {
           let komariClients = [];
           try {
             komariClients = await fetchKomariClients(this.server);
@@ -566,7 +586,7 @@ class MonitorService {
             if (!acc || acc.enabled === false) continue;
             const accInstances = allInstances.filter((i) => i.accountId === acc.id);
             if (accInstances.length === 0) continue;
-            await this._checkAndNotify(acc, accInstances, clientByUuid, defaultAlertPercent);
+            await this._checkAndNotify(acc, accInstances, clientByUuid, cfg);
           }
         }
       }
@@ -597,10 +617,6 @@ class MonitorService {
     try {
       const cfg = (await this.getConfig()) || {};
       const retentionDays = Math.max(1, Number(cfg.history_retention_days || 35));
-      const enableAlert = cfg.enable_alert_notification !== false;
-      const defaultAlertPercent = clampPercent(
-        cfg.default_alert_percent !== undefined ? cfg.default_alert_percent : 90
-      );
 
       let accounts = this.store.listAccounts().filter((a) => a.enabled !== false);
       if (targetAccountId) {
@@ -778,10 +794,8 @@ class MonitorService {
           }
         }
 
-        // 3. Evaluate lightweight threshold alert via Komari's admin:sendNotification
-        if (enableAlert) {
-          await this._checkAndNotify(acc, accInstances, clientByUuid, defaultAlertPercent);
-        }
+        // 3. Evaluate threshold breaker / alert via Komari's admin:sendNotification
+        await this._checkAndNotify(acc, accInstances, clientByUuid, cfg);
       }
 
       this.store.data.lastPollAt = new Date().toISOString();
@@ -810,8 +824,26 @@ class MonitorService {
     }
   }
 
-  async _checkAndNotify(acc, accInstances, clientByUuid, defaultAlertPercent) {
-    if (!this.server || typeof this.server.call !== "function") return;
+  /**
+   * Traffic threshold evaluation (circuit breaker):
+   *  - per instance, if its pool usage >= its threshold, resolve the effective
+   *    action (notify | stop_notify) and stop mode (KeepCharging | StopCharging)
+   *  - stop actions are idempotent per instance per billing month
+   *  - a pool emits at most one threshold alert per billing month, plus one
+   *    notification when instances are newly stopped by the breaker
+   */
+  async _checkAndNotify(acc, accInstances, clientByUuid, cfgOrPercent) {
+    const cfg =
+      cfgOrPercent && typeof cfgOrPercent === "object"
+        ? cfgOrPercent
+        : { default_alert_percent: cfgOrPercent };
+    const defaultAlertPercent = clampPercent(
+      cfg.default_alert_percent !== undefined ? cfg.default_alert_percent : 90
+    );
+    const enableAlert = cfg.enable_alert_notification !== false;
+    const globalAction = cfg.threshold_action === "stop_notify" ? "stop_notify" : "notify";
+    const globalStopMode = cfg.stop_mode === "StopCharging" ? "StopCharging" : "KeepCharging";
+    const canNotify = enableAlert && this.server && typeof this.server.call === "function";
 
     // Group by pool so shared pools emit a single consolidated alert per billing month
     const byPool = new Map();
@@ -823,6 +855,7 @@ class MonitorService {
       byPool.get(pKey).push(inst);
     }
 
+    let dirty = false;
     for (const [pKey, list] of byPool.entries()) {
       const poolState = this.store.getPoolState(pKey);
       if (!poolState || poolState.error) continue;
@@ -831,8 +864,7 @@ class MonitorService {
       const cls = pKey.slice(pKey.indexOf(":") + 1);
       const poolLabel = POOL_LABELS[cls] || cls;
 
-      // Trigger if any instance in this pool crosses its threshold
-      let triggered = null;
+      const triggeredList = [];
       for (let i = 0; i < list.length; i++) {
         const inst = list[i];
         const limitGb = Number(inst.maxTrafficGb || 0);
@@ -843,30 +875,60 @@ class MonitorService {
             ? clampPercent(inst.alertPercent)
             : defaultAlertPercent;
         if (pct >= threshold) {
-          triggered = { inst, limitGb, pct: roundTo(pct, 1), threshold };
-          break;
+          triggeredList.push({
+            inst,
+            limitGb,
+            pct: roundTo(pct, 1),
+            threshold,
+            action: resolveThresholdAction(inst, globalAction),
+            stopMode: resolveStopMode(inst, globalStopMode),
+          });
         }
       }
-      if (!triggered) continue;
+      if (triggeredList.length === 0) continue;
 
+      // 1. Circuit breaker: stop instances whose effective action is stop_notify
+      const stopEvents = [];
+      for (let i = 0; i < triggeredList.length; i++) {
+        const t = triggeredList[i];
+        if (t.action !== "stop_notify") continue;
+        const ev = await this._breakInstance(acc, t, billingMonth);
+        if (ev) {
+          dirty = true;
+          if (ev.notify) stopEvents.push(ev);
+        }
+      }
+
+      // 2. Notification (one threshold alert per pool per month + stop events)
       const alertKey = pKey + ":" + billingMonth;
-      if (this.store.hasAlertSent(alertKey)) continue;
+      const needAlert = !this.store.hasAlertSent(alertKey);
+      if (!needAlert && stopEvents.length === 0) continue;
+      if (!canNotify) continue;
 
+      const first = triggeredList[0];
       const boundClients = [];
       for (let i = 0; i < list.length; i++) {
         const uuid = list[i].komariClientUuid;
-        if (uuid && clientByUuid.has(uuid)) {
+        if (uuid && clientByUuid && clientByUuid.has(uuid)) {
           boundClients.push(clientByUuid.get(uuid).raw);
         }
       }
 
       const instNames = list.map((i) => i.name || i.instanceId).join("、");
-      const message =
-        "阿里云 CDT 流量告警\n" +
+      let message =
+        (stopEvents.some((e) => e.ok) ? "阿里云 CDT 流量熔断\n" : "阿里云 CDT 流量告警\n") +
         "账号: " + acc.name + " (" + poolLabel + ")\n" +
         "关联实例: " + instNames + "\n" +
-        "当月已用: " + usedGb + " GB / " + triggered.limitGb + " GB (" + triggered.pct + "%，阈值 " + triggered.threshold + "%)\n" +
+        "当月已用: " + usedGb + " GB / " + first.limitGb + " GB (" + first.pct + "%，阈值 " + first.threshold + "%)\n" +
         "账单月: " + billingMonth;
+      for (let i = 0; i < stopEvents.length; i++) {
+        const ev = stopEvents[i];
+        message +=
+          "\n" +
+          (ev.ok
+            ? "已自动停机: " + ev.name + " (" + stopModeLabel(ev.stopMode) + ")"
+            : "停机失败: " + ev.name + " - " + ev.error);
+      }
 
       try {
         await this.server.call("admin:sendNotification", {
@@ -875,20 +937,202 @@ class MonitorService {
             clients: boundClients,
             time: new Date().toISOString(),
             message,
-            emoji: "⚠️",
+            emoji: stopEvents.length > 0 ? "⛔" : "⚠️",
           },
         });
-        this.store.markAlertSent(alertKey, {
-          usedGb,
-          limitGb: triggered.limitGb,
-          percent: triggered.pct,
-        });
-        this.store.addLog("warn", "已通过 Komari 发送 CDT 流量告警: " + acc.name + " (" + poolLabel + ") " + usedGb + "GB/" + triggered.limitGb + "GB");
+        if (needAlert) {
+          this.store.markAlertSent(alertKey, {
+            usedGb,
+            limitGb: first.limitGb,
+            percent: first.pct,
+          });
+        }
+        dirty = true;
+        this.store.addLog(
+          "warn",
+          "已通过 Komari 发送 CDT 流量" + (stopEvents.length > 0 ? "熔断" : "告警") + "通知: " +
+            acc.name + " (" + poolLabel + ") " + usedGb + "GB/" + first.limitGb + "GB"
+        );
       } catch (notifyErr) {
         this.store.addLog("error", "发送 Komari 通知失败: " + (notifyErr.message || String(notifyErr)));
       }
     }
+    return dirty;
   }
+
+  /**
+   * Stop one instance at most once per billing month. Returns an event or null
+   * when nothing was done (already handled / in progress / waiting to retry).
+   */
+  async _breakInstance(acc, t, billingMonth) {
+    const inst = t.inst;
+    const stopKey = inst.id + ":" + billingMonth;
+    if (this._stoppingKeys.has(stopKey)) return null;
+    const prev = this.store.getStopRecord(stopKey);
+    const nowMs = Date.now();
+    if (prev) {
+      if (prev.ok || prev.skipped) return null;
+      const attempts = Number(prev.attempts || 0);
+      const lastMs = Date.parse(prev.lastAttemptAt || prev.stoppedAt || "") || 0;
+      if (attempts >= STOP_MAX_ATTEMPTS || nowMs - lastMs < STOP_RETRY_INTERVAL_MS) return null;
+    }
+
+    const name = inst.name || inst.instanceId;
+    const status = String(inst.status || "");
+    if (status === "Stopped" || status === "Stopping") {
+      this.store.markStopped(stopKey, {
+        skipped: "already_stopped",
+        instanceId: inst.instanceId,
+        percent: t.pct,
+      });
+      this.store.addLog("info", "实例 " + name + " 已达熔断阈值，但当前已是 " + status + " 状态，跳过停机");
+      return { notify: false };
+    }
+
+    let secret = "";
+    try {
+      secret = this.store.getAccountSecret(acc);
+    } catch (_) {
+      secret = "";
+    }
+
+    const attempts = prev ? Number(prev.attempts || 0) + 1 : 1;
+    this._stoppingKeys.add(stopKey);
+    try {
+      if (!secret) throw new Error("账号未配置 AccessKey Secret");
+      await this.aliyun.stopInstance(acc.accessKeyId, secret, inst.regionId, inst.instanceId, t.stopMode);
+      const nowIso = new Date().toISOString();
+      this.store.markStopped(stopKey, {
+        ok: true,
+        stoppedAt: nowIso,
+        lastAttemptAt: nowIso,
+        attempts,
+        instanceId: inst.instanceId,
+        stopMode: t.stopMode,
+        percent: t.pct,
+      });
+      inst.status = "Stopping";
+      inst.lastError = "";
+      this.store.addLog(
+        "warn",
+        "流量熔断：已停机实例 " + name + " (" + inst.instanceId + ", " + stopModeLabel(t.stopMode) + ")，用量 " + t.pct + "% ≥ 阈值 " + t.threshold + "%"
+      );
+      return { notify: true, ok: true, name, stopMode: t.stopMode };
+    } catch (err) {
+      const msg = err && err.message ? err.message : String(err);
+      const nowIso = new Date().toISOString();
+      // IncorrectInstanceStatus usually means it is already stopped/stopping
+      if (err && /IncorrectInstanceStatus/i.test(String(err.code || msg))) {
+        this.store.markStopped(stopKey, {
+          skipped: "incorrect_status",
+          lastAttemptAt: nowIso,
+          attempts,
+          instanceId: inst.instanceId,
+          percent: t.pct,
+        });
+        this.store.addLog("info", "实例 " + name + " 当前状态不可停机，跳过: " + msg);
+        return { notify: false };
+      }
+      this.store.markStopped(stopKey, {
+        ok: false,
+        error: msg,
+        lastAttemptAt: nowIso,
+        attempts,
+        instanceId: inst.instanceId,
+        stopMode: t.stopMode,
+        percent: t.pct,
+      });
+      inst.lastError = "熔断停机失败: " + msg;
+      this.store.addLog("error", "流量熔断：停机实例 " + name + " 失败 (第 " + attempts + " 次): " + msg);
+      return { notify: attempts === 1, ok: false, name, error: msg };
+    } finally {
+      this._stoppingKeys.delete(stopKey);
+    }
+  }
+
+  /**
+   * Query BSS account balance and current-month cost for enabled accounts
+   * and cache the results (CNY for China site, USD for international site).
+   */
+  async refreshBilling(options) {
+    if (this._billing) return { skipped: true, reason: "already_running" };
+    this._billing = true;
+    try {
+      const targetAccountId = options && options.accountId ? String(options.accountId) : "";
+      let accounts = this.store.listAccounts().filter((a) => a.enabled !== false);
+      if (targetAccountId) accounts = accounts.filter((a) => a.id === targetAccountId);
+      const billingCycle = cdtBillingMonth(new Date());
+      const errors = [];
+      let updated = 0;
+
+      for (let i = 0; i < accounts.length; i++) {
+        const acc = accounts[i];
+        const prev = this.store.getBilling(acc.id) || {};
+        let secret = "";
+        try {
+          secret = this.store.getAccountSecret(acc);
+        } catch (_) {
+          secret = "";
+        }
+        if (!secret) continue;
+
+        const [balRes, billRes] = await Promise.allSettled([
+          this.aliyun.queryAccountBalance(acc.accessKeyId, secret, acc.siteType),
+          this.aliyun.queryBillOverview(acc.accessKeyId, secret, acc.siteType, billingCycle),
+        ]);
+        const next = {
+          siteType: acc.siteType || "china",
+          updatedAt: new Date().toISOString(),
+        };
+        const errs = [];
+        if (balRes.status === "fulfilled") {
+          next.balance = balRes.value.balance;
+          next.currency = balRes.value.currency || prev.currency || "";
+          next.balanceUpdatedAt = next.updatedAt;
+        } else {
+          errs.push("余额: " + (balRes.reason && balRes.reason.message ? balRes.reason.message : String(balRes.reason)));
+        }
+        if (billRes.status === "fulfilled") {
+          next.monthCost = billRes.value.monthCost;
+          next.billingCycle = billRes.value.billingCycle || billingCycle;
+          if (!next.currency) next.currency = billRes.value.currency || prev.currency || "";
+          next.costUpdatedAt = next.updatedAt;
+        } else {
+          errs.push("账单: " + (billRes.reason && billRes.reason.message ? billRes.reason.message : String(billRes.reason)));
+        }
+        next.error = errs.join("；");
+        if (next.error) {
+          errors.push(acc.name + " " + next.error);
+          if (next.error !== prev.error) {
+            this.store.addLog("error", "账号 " + acc.name + " 费用查询失败: " + next.error);
+          }
+        } else {
+          updated++;
+        }
+        this.store.setBilling(acc.id, next);
+      }
+
+      this.store.data.lastBillingAt = new Date().toISOString();
+      this.store.save();
+      return { skipped: false, updated, errors };
+    } finally {
+      this._billing = false;
+    }
+  }
+}
+
+function resolveThresholdAction(inst, globalAction) {
+  const v = inst && inst.thresholdAction;
+  return v === "notify" || v === "stop_notify" ? v : globalAction;
+}
+
+function resolveStopMode(inst, globalStopMode) {
+  const v = inst && inst.stopMode;
+  return v === "KeepCharging" || v === "StopCharging" ? v : globalStopMode;
+}
+
+function stopModeLabel(mode) {
+  return mode === "StopCharging" ? "节省停机" : "普通停机";
 }
 
 module.exports = {

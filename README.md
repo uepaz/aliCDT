@@ -14,11 +14,17 @@
   - 自动对比 Komari 节点公网 IPv4 / IPv6 推荐绑定，也支持手动下拉绑定或独立管理未安装 `komari-agent` 的 ECS。
   - **直接取代前台卡片「流量阈值」**：通过 HTTP / WebSocket Hook（不污染 Komari 数据库与审计日志），将已绑定节点的前台流量上限与已用流量直接替换为阿里云 CDT 共享流量池数据（并在卡片「流量」后标注 `/CDT`，适配默认主题及第三方主题）；关闭开关立即恢复原值。
   - **节点详情页标题栏内联展示**：在已绑定节点的详情页标题栏右侧内联显示 CDT 流量池、共享标记与 ECS 状态。
-- **轻量流量阈值告警**：复用 Komari 内置通知渠道（`admin:sendNotification`），达到阈值百分比时按账单月每个流量池发送一次告警。
+- **流量阈值告警与自动熔断**：
+  - 每台实例可设 CDT 流量上限，支持全局默认阈值百分比 + 单机阈值覆写。
+  - 达到阈值后支持两种动作：**仅通知** / **停机并通知**（复用 Komari 内置通知渠道 `admin:sendNotification`）。
+  - 停机模式支持**普通停机**（`KeepCharging`）与**节省停机**（`StopCharging`），全局设置并可按实例单独覆写。
+  - 幂等防重复：每台实例每个账单月最多自动停机一次（已是 Stopped / Stopping 的实例自动跳过，手动开机后当月不再重复停机）；每个流量池每个账单月仅告警一次；停机失败间隔 10 分钟自动重试，最多 3 次。
+  - 熔断停机独立于通知开关：关闭告警通知时，「停机并通知」的实例仍会停机，只是不发送通知。
+- **费用与账单观察（BSS，可选）**：支持中国站（CNY，`business.aliyuncs.com`）与国际站（USD，`business.ap-southeast-1.aliyuncs.com`）BSS 端点，开启后每小时查询并缓存账户可用余额与当月已产生费用（添加账号、点击「立即刷新」时也会同步更新）。
 
 ## 阿里云 RAM 最小权限策略
 
-建议为本插件创建专用 RAM 子账号，仅授予以下只读权限：
+建议为本插件创建专用 RAM 子账号，仅授予以下权限：
 
 ```json
 {
@@ -30,7 +36,10 @@
         "cdt:ListCdtInternetTraffic",
         "ecs:DescribeRegions",
         "ecs:DescribeInstances",
-        "ecs:DescribeNetworkInterfaces"
+        "ecs:DescribeNetworkInterfaces",
+        "ecs:StopInstance",
+        "bss:QueryAccountBalance",
+        "bss:QueryBillOverview"
       ],
       "Resource": "*"
     }
@@ -39,6 +48,8 @@
 ```
 
 > `ecs:DescribeNetworkInterfaces` 为可选权限，用于当 `DescribeInstances` 未直接返回 IPv6 时补查网卡 IPv6；缺少该权限不会影响流量监控与 IPv4 采集。
+>
+> `ecs:StopInstance` 仅在启用「停机并通知」时需要；`bss:QueryAccountBalance`、`bss:QueryBillOverview` 仅在开启「费用与账单观察」时需要。只做监控和通知可不授予这三项。
 
 ## 声明的 Komari 插件权限
 

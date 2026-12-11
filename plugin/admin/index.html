@@ -6,7 +6,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <title>阿里云 CDT 监控</title>
-  <link rel="stylesheet" href="./style.css?v=0.4.2" />
+  <link rel="stylesheet" href="./style.css?v=0.5.0" />
 </head>
 <body>
   <div class="app">
@@ -145,6 +145,39 @@
             <input name="default_alert_percent" type="number" min="1" max="100" step="1" value="90" required />
           </div>
 
+          <div class="setting-card">
+            <div class="setting-info">
+              <div class="setting-title">达到阈值后的动作（流量熔断）</div>
+              <div class="setting-help">「停机并通知」会在实例所属 CDT 流量池达到阈值时自动调用阿里云 StopInstance 停机（每台实例每个账单月仅触发一次，已停机实例自动跳过）。可在实例编辑中单独覆写。需 RAM 权限 ecs:StopInstance。</div>
+            </div>
+            <select name="threshold_action">
+              <option value="notify">仅通知</option>
+              <option value="stop_notify">停机并通知</option>
+            </select>
+          </div>
+
+          <div class="setting-card">
+            <div class="setting-info">
+              <div class="setting-title">熔断停机模式</div>
+              <div class="setting-help">普通停机（KeepCharging）保留实例资源并继续计费；节省停机（StopCharging）释放 vCPU / 内存 / 公网 IP 并停止相应计费，再次启动时公网 IP 可能变化。可在实例编辑中单独覆写。</div>
+            </div>
+            <select name="stop_mode">
+              <option value="KeepCharging">普通停机（KeepCharging）</option>
+              <option value="StopCharging">节省停机（StopCharging）</option>
+            </select>
+          </div>
+
+          <div class="setting-card setting-card-row">
+            <div class="setting-info">
+              <div class="setting-title">费用与账单观察（BSS）</div>
+              <div class="setting-help">开启后每小时查询并缓存各账号的可用余额与当月已产生费用（中国站 CNY / 国际站 USD），显示在「阿里云账号」列表中。需 RAM 权限 bss:QueryAccountBalance、bss:QueryBillOverview。</div>
+            </div>
+            <label class="switch">
+              <input name="enable_billing" type="checkbox" />
+              <span class="switch-slider"></span>
+            </label>
+          </div>
+
           <div class="setting-card setting-card-row">
             <div class="setting-info">
               <div class="setting-title">使用 CDT 流量取代原有流量阈值展示</div>
@@ -246,6 +279,24 @@
             <input name="alertPercent" type="number" min="1" max="100" step="1" placeholder="默认 90" />
           </div>
         </div>
+        <div class="field-row">
+          <div class="field">
+            <label>达到阈值后的动作</label>
+            <select name="thresholdAction">
+              <option value="">跟随全局</option>
+              <option value="notify">仅通知</option>
+              <option value="stop_notify">停机并通知</option>
+            </select>
+          </div>
+          <div class="field">
+            <label>停机模式</label>
+            <select name="stopMode">
+              <option value="">跟随全局</option>
+              <option value="KeepCharging">普通停机</option>
+              <option value="StopCharging">节省停机</option>
+            </select>
+          </div>
+        </div>
         <div class="field">
           <label>绑定 Komari 节点（可选）</label>
           <select name="komariClientUuid"></select>
@@ -280,6 +331,6 @@
     </div>
   </div>
 
-  <script src="./app.js?v=0.4.2"></script>
+  <script src="./app.js?v=0.5.0"></script>
 </body>
 </html>

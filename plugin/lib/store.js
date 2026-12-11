@@ -16,7 +16,21 @@ const DEFAULT_SETTINGS = {
   enable_alert_notification: true,
   default_alert_percent: 90,
   enable_frontend_inject: true,
+  threshold_action: "notify",
+  stop_mode: "KeepCharging",
+  enable_billing: false,
 };
+
+const THRESHOLD_ACTIONS = ["notify", "stop_notify"];
+const STOP_MODES = ["KeepCharging", "StopCharging"];
+
+function pickEnum(val, allowed, fallback) {
+  return allowed.indexOf(val) !== -1 ? val : fallback;
+}
+
+function normalizeOverride(val, allowed) {
+  return allowed.indexOf(val) !== -1 ? val : null;
+}
 
 function parseBooleanSetting(val, fallback) {
   if (typeof val === "boolean") return val;
@@ -49,6 +63,17 @@ function normalizeSettings(input, base) {
       src.enable_frontend_inject,
       Boolean(fallback.enable_frontend_inject)
     ),
+    threshold_action: pickEnum(
+      src.threshold_action,
+      THRESHOLD_ACTIONS,
+      pickEnum(fallback.threshold_action, THRESHOLD_ACTIONS, "notify")
+    ),
+    stop_mode: pickEnum(
+      src.stop_mode,
+      STOP_MODES,
+      pickEnum(fallback.stop_mode, STOP_MODES, "KeepCharging")
+    ),
+    enable_billing: parseBooleanSetting(src.enable_billing, Boolean(fallback.enable_billing)),
   };
 }
 
@@ -61,6 +86,9 @@ function defaultStore() {
     pools: {}, // key: `${accountId}:${trafficClass}` -> { baseBytes, agentDeltaBytes, usedBytes, usedGb, syncedAt, updatedAt, error, billingMonth }
     clientTrackers: {}, // key: komariClientUuid -> { poolKey, lastRawUp, lastUptime, updatedAt }
     alerts: {}, // key: `${scopeKey}:${billingMonth}` -> { sentAt, usedGb, limitGb, percent }
+    stops: {}, // key: `${instanceRecordId}:${billingMonth}` -> { stoppedAt, stopMode, percent, ok, error }
+    billing: {}, // key: accountId -> { balance, currency, monthCost, billingCycle, updatedAt, error }
+    lastBillingAt: null,
     logs: [],
     lastPollAt: null,
     lastPollError: "",
@@ -119,6 +147,8 @@ class PluginStore {
       this.data.clientTrackers = {};
     }
     if (!this.data.alerts || typeof this.data.alerts !== "object") this.data.alerts = {};
+    if (!this.data.stops || typeof this.data.stops !== "object") this.data.stops = {};
+    if (!this.data.billing || typeof this.data.billing !== "object") this.data.billing = {};
     if (!Array.isArray(this.data.logs)) this.data.logs = [];
     if (typeof this.data.lastDailySyncDate !== "string") this.data.lastDailySyncDate = "";
     if (!this.history.pools || typeof this.history.pools !== "object") this.history.pools = {};
@@ -238,6 +268,7 @@ class PluginStore {
     for (const key of Object.keys(this.history.pools)) {
       if (key.startsWith(id + ":")) delete this.history.pools[key];
     }
+    delete this.data.billing[id];
     this.pruneClientTrackers();
     this.save();
     this.saveHistory();
@@ -299,10 +330,16 @@ class PluginStore {
     const name = String(input.name || "").trim();
     const remark = String(input.remark || "").trim();
     const enabled = input.enabled !== false;
+    const hasThresholdAction = Object.prototype.hasOwnProperty.call(input, "thresholdAction");
+    const hasStopMode = Object.prototype.hasOwnProperty.call(input, "stopMode");
+    const thresholdAction = normalizeOverride(input.thresholdAction, THRESHOLD_ACTIONS);
+    const stopMode = normalizeOverride(input.stopMode, STOP_MODES);
 
     if (id) {
       const existing = this.getInstance(id);
       if (!existing) throw new Error("实例不存在");
+      if (hasThresholdAction) existing.thresholdAction = thresholdAction;
+      if (hasStopMode) existing.stopMode = stopMode;
       existing.accountId = accountId;
       existing.regionId = regionId;
       existing.instanceId = instanceId;
@@ -334,6 +371,8 @@ class PluginStore {
       name: name || instanceId,
       maxTrafficGb,
       alertPercent: Number.isFinite(alertPercentRaw) ? alertPercentRaw : null,
+      thresholdAction,
+      stopMode,
       komariClientUuid,
       remark,
       enabled,
@@ -464,6 +503,34 @@ class PluginStore {
   markAlertSent(alertKey, info) {
     this.data.alerts[alertKey] = Object.assign({ sentAt: new Date().toISOString() }, info || {});
   }
+
+  // ---- Circuit breaker stop records ----
+
+  getStopRecord(stopKey) {
+    return this.data.stops[stopKey] || null;
+  }
+
+  markStopped(stopKey, info) {
+    this.data.stops[stopKey] = Object.assign({ stoppedAt: new Date().toISOString() }, info || {});
+  }
+
+  // ---- Billing cache ----
+
+  getBilling(accountId) {
+    return this.data.billing[accountId] || null;
+  }
+
+  setBilling(accountId, state) {
+    this.data.billing[accountId] = Object.assign({}, this.data.billing[accountId] || {}, state);
+  }
 }
 
-module.exports = { PluginStore, defaultStore, defaultHistory, DEFAULT_SETTINGS, normalizeSettings };
+module.exports = {
+  PluginStore,
+  defaultStore,
+  defaultHistory,
+  DEFAULT_SETTINGS,
+  normalizeSettings,
+  THRESHOLD_ACTIONS,
+  STOP_MODES,
+};

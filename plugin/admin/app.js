@@ -111,6 +111,45 @@
     form.elements.enable_alert_notification.checked = cfg.enable_alert_notification !== false;
     form.elements.default_alert_percent.value = cfg.default_alert_percent || 90;
     form.elements.enable_frontend_inject.checked = cfg.enable_frontend_inject !== false;
+    form.elements.threshold_action.value = cfg.threshold_action === "stop_notify" ? "stop_notify" : "notify";
+    form.elements.stop_mode.value = cfg.stop_mode === "StopCharging" ? "StopCharging" : "KeepCharging";
+    form.elements.enable_billing.checked = cfg.enable_billing === true;
+  }
+
+  function stopModeLabel(mode) {
+    return mode === "StopCharging" ? "节省停机" : "普通停机";
+  }
+
+  function breakerBadges(inst) {
+    var html = "";
+    if (inst.effectiveAction === "stop_notify") {
+      html += '<span class="badge badge-amber">超阈值自动' + esc(stopModeLabel(inst.effectiveStopMode)) + "</span>";
+    }
+    var b = inst.breakerStop;
+    if (b && b.ok) {
+      html += '<span class="badge badge-red" title="' + esc(formatTime(b.at)) + '">已熔断停机</span>';
+    } else if (b && b.error) {
+      html += '<span class="badge badge-red" title="' + esc(b.error) + '">熔断停机失败</span>';
+    }
+    return html;
+  }
+
+  function formatMoney(value, currency) {
+    if (value === null || value === undefined || !isFinite(Number(value))) return "-";
+    var symbol = currency === "USD" ? "$" : currency === "CNY" ? "¥" : "";
+    return symbol + Number(value).toFixed(2) + (symbol ? "" : currency ? " " + currency : "");
+  }
+
+  function billingCell(acc) {
+    var b = acc.billing;
+    if (!b) return '<span class="muted">待查询</span>';
+    var html =
+      "余额 " + esc(formatMoney(b.balance, b.currency)) +
+      '<div class="muted">本月 ' + esc(formatMoney(b.monthCost, b.currency)) + "</div>";
+    if (b.error) {
+      html += '<div class="muted" style="color:var(--danger);" title="' + esc(b.error) + '">查询失败</div>';
+    }
+    return html;
   }
 
   function progressLevel(percent, threshold) {
@@ -233,6 +272,7 @@
             ? '<span class="badge badge-green">Komari: ' + esc(inst.komariClientName || inst.komariClientUuid) + "</span>"
             : '<span class="badge">未绑定 Komari 节点</span>') +
           (inst.isOverThreshold ? '<span class="badge badge-red">已达阈值</span>' : "") +
+          breakerBadges(inst) +
           "</div>" +
           '<div class="progress-row"><span>CDT: ' +
           inst.usedGb.toFixed(2) +
@@ -288,6 +328,7 @@
       wrap.innerHTML = '<div class="empty-state">还没有阿里云账号，请点击「新增阿里云账号」。</div>';
       return;
     }
+    var showBilling = Boolean(state.config && state.config.enable_billing);
     var rows = list
       .map(function (acc) {
         return (
@@ -311,6 +352,7 @@
           "<td>" +
           esc(acc.instanceCount) +
           " 台</td>" +
+          (showBilling ? "<td>" + billingCell(acc) + "</td>" : "") +
           '<td><div style="display:flex;gap:6px;flex-wrap:wrap;">' +
           '<button class="btn btn-primary btn-sm" data-discover-acc="' +
           esc(acc.id) +
@@ -330,7 +372,9 @@
       })
       .join("");
     wrap.innerHTML =
-      "<table><thead><tr><th>账号</th><th>AccessKey ID</th><th>站点</th><th>国内 / 海外已用</th><th>实例数</th><th>操作</th></tr></thead><tbody>" +
+      "<table><thead><tr><th>账号</th><th>AccessKey ID</th><th>站点</th><th>国内 / 海外已用</th><th>实例数</th>" +
+      (showBilling ? "<th>余额 / 本月费用</th>" : "") +
+      "<th>操作</th></tr></thead><tbody>" +
       rows +
       "</tbody></table>";
   }
@@ -664,6 +708,8 @@
     form.elements.maxTrafficGb.value = inst ? inst.limitGb : defaultLimitForRegion(initialRegion);
     form.elements.maxTrafficGb.dataset.userEdited = inst ? "1" : "0";
     form.elements.alertPercent.value = inst && inst.alertPercent ? inst.alertPercent : "";
+    form.elements.thresholdAction.value = inst && inst.thresholdAction ? inst.thresholdAction : "";
+    form.elements.stopMode.value = inst && inst.stopMode ? inst.stopMode : "";
     form.elements.remark.value = inst ? inst.remark || "" : "";
     openModal("modal-instance");
   }
@@ -912,10 +958,14 @@
             enable_alert_notification: Boolean(form.elements.enable_alert_notification.checked),
             default_alert_percent: Number(form.elements.default_alert_percent.value || 90),
             enable_frontend_inject: Boolean(form.elements.enable_frontend_inject.checked),
+            threshold_action: form.elements.threshold_action.value,
+            stop_mode: form.elements.stop_mode.value,
+            enable_billing: Boolean(form.elements.enable_billing.checked),
           }),
         });
         state.config = res.config || state.config;
         renderSettings();
+        if (state.overview) renderAccounts();
         toast("设置已保存", "success");
       } catch (err) {
         toast("保存失败: " + err.message, "error");
@@ -999,6 +1049,8 @@
             name: fd.get("name"),
             maxTrafficGb: Number.isFinite(maxTrafficGb) && maxTrafficGb >= 0 ? maxTrafficGb : 0,
             alertPercent: fd.get("alertPercent") === "" ? null : Number(fd.get("alertPercent")),
+            thresholdAction: fd.get("thresholdAction") || null,
+            stopMode: fd.get("stopMode") || null,
             komariClientUuid: fd.get("komariClientUuid") || "",
             remark: fd.get("remark"),
           }),

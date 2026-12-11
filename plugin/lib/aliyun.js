@@ -6,6 +6,50 @@ const { cdtBillingMonth, formatAliyunTimestamp, roundTo, sleep } = require("./co
 const CDT_HOST = "cdt.aliyuncs.com";
 const CDT_VERSION = "2021-08-13";
 const ECS_VERSION = "2014-05-26";
+const BSS_VERSION = "2017-12-14";
+const BSS_ENDPOINTS = {
+  china: { host: "business.aliyuncs.com", regionId: "cn-hangzhou", currency: "CNY" },
+  international: { host: "business.ap-southeast-1.aliyuncs.com", regionId: "ap-southeast-1", currency: "USD" },
+};
+
+function bssEndpoint(siteType) {
+  return siteType === "international" ? BSS_ENDPOINTS.international : BSS_ENDPOINTS.china;
+}
+
+/** Parse Aliyun money strings like "1,234.56" into a number (null if invalid). */
+function parseMoney(value) {
+  if (value === undefined || value === null || value === "") return null;
+  const n = Number(String(value).replace(/,/g, "").trim());
+  return Number.isFinite(n) ? n : null;
+}
+
+function parseAccountBalanceResponse(result, fallbackCurrency) {
+  const data = (result && result.Data) || {};
+  return {
+    balance: parseMoney(data.AvailableAmount),
+    cashBalance: parseMoney(data.AvailableCashAmount),
+    creditAmount: parseMoney(data.CreditAmount),
+    currency: String(data.Currency || fallbackCurrency || "").trim(),
+  };
+}
+
+function parseBillOverviewResponse(result, fallbackCurrency) {
+  const data = (result && result.Data) || {};
+  const items = nestedArray(data, ["Items", "Item"]);
+  let total = 0;
+  let currency = "";
+  for (let i = 0; i < items.length; i++) {
+    const amount = parseMoney(items[i].PretaxAmount);
+    if (amount !== null) total += amount;
+    if (!currency && items[i].Currency) currency = String(items[i].Currency).trim();
+  }
+  return {
+    monthCost: roundTo(total, 2),
+    currency: currency || String(fallbackCurrency || ""),
+    billingCycle: String(data.BillingCycle || ""),
+    itemCount: items.length,
+  };
+}
 const DEFAULT_REQUEST_TIMEOUT_MS = 15000;
 
 /**
@@ -466,6 +510,58 @@ class AliyunClient {
   }
 
   /**
+   * Stop an ECS instance. stoppedMode: "KeepCharging" (normal) | "StopCharging" (economical).
+   */
+  async stopInstance(accessKeyId, accessKeySecret, regionId, instanceId, stoppedMode) {
+    const mode = stoppedMode === "StopCharging" ? "StopCharging" : "KeepCharging";
+    return this.call(
+      accessKeyId,
+      accessKeySecret,
+      regionId,
+      "ecs." + regionId + ".aliyuncs.com",
+      ECS_VERSION,
+      "StopInstance",
+      {
+        InstanceId: instanceId,
+        StoppedMode: mode,
+        ForceStop: "false",
+      }
+    );
+  }
+
+  /** BSS QueryAccountBalance (china: CNY, international: USD). */
+  async queryAccountBalance(accessKeyId, accessKeySecret, siteType) {
+    const ep = bssEndpoint(siteType);
+    const result = await this.call(
+      accessKeyId,
+      accessKeySecret,
+      ep.regionId,
+      ep.host,
+      BSS_VERSION,
+      "QueryAccountBalance",
+      null
+    );
+    return parseAccountBalanceResponse(result, ep.currency);
+  }
+
+  /** BSS QueryBillOverview for a billing cycle (YYYY-MM); sums PretaxAmount. */
+  async queryBillOverview(accessKeyId, accessKeySecret, siteType, billingCycle) {
+    const ep = bssEndpoint(siteType);
+    const result = await this.call(
+      accessKeyId,
+      accessKeySecret,
+      ep.regionId,
+      ep.host,
+      BSS_VERSION,
+      "QueryBillOverview",
+      { BillingCycle: billingCycle }
+    );
+    const parsed = parseBillOverviewResponse(result, ep.currency);
+    if (!parsed.billingCycle) parsed.billingCycle = billingCycle;
+    return parsed;
+  }
+
+  /**
    * Discover ECS instances across specified regions (or all regions via DescribeRegions).
    */
   async discoverInstances(accessKeyId, accessKeySecret, regionIds) {
@@ -530,4 +626,8 @@ module.exports = {
   parseCdtTrafficResponse,
   parseInstanceObject,
   extractInterfaceIpv6,
+  bssEndpoint,
+  parseMoney,
+  parseAccountBalanceResponse,
+  parseBillOverviewResponse,
 };
